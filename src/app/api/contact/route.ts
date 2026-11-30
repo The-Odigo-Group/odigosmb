@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { Resend } from "resend";
 import { renderContactEmail } from "@/lib/contactEmail";
+import { createWebsiteLead, isCrmConfigured } from "@/lib/odigoCrm";
 
 const TO_ADDRESS = "SMB@theodigogroup.com";
 
@@ -38,6 +39,8 @@ export async function POST(request: Request) {
 
   const { subject, html, text } = renderContactEmail({ name, email, company, trade, source, notes, marketingOptIn });
 
+  // 1) Notify the team by email.
+  let emailed = false;
   try {
     await resend.emails.send({
       from: fromAddress,
@@ -47,10 +50,28 @@ export async function POST(request: Request) {
       html,
       text,
     });
+    emailed = true;
   } catch (err) {
     console.error("Resend send failed", err);
-    return NextResponse.json({ error: "Couldn't send that — please try again." }, { status: 502 });
   }
 
+  // 2) Create the lead in the CRM. A failure here is logged, never shown to the visitor.
+  let leadCreated = false;
+  if (isCrmConfigured()) {
+    try {
+      const res = await createWebsiteLead({ name, email, company, trade, source, notes, marketingOptIn });
+      leadCreated = res.status === 201;
+      if (leadCreated) console.info("CRM lead created", (res.data as { client?: { id?: string } })?.client?.id);
+      if (!leadCreated) console.error("CRM lead not created", res.status, JSON.stringify(res.data));
+    } catch (err) {
+      console.error("CRM request failed", err);
+    }
+  } else {
+    console.warn("CRM env vars not set; skipping lead creation");
+  }
+
+  if (!emailed && !leadCreated) {
+    return NextResponse.json({ error: "Couldn't send that — please try again." }, { status: 502 });
+  }
   return NextResponse.json({ ok: true });
 }
